@@ -1,0 +1,72 @@
+
+name: CloudNova Website CI/CD
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy website to EC2
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout GitHub repository
+        uses: actions/checkout@v6
+
+      - name: Configure AWS credentials using OIDC
+        uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: CloudNovaGitHubDeployment
+          allowed-account-ids: "781632553612"
+
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
+
+      - name: Deploy website using AWS Systems Manager
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          COMMAND_ID=$(aws ssm send-command \
+            --region "${{ vars.AWS_REGION }}" \
+            --instance-ids "i-019a81ba014927f77" \
+            --document-name "AWS-RunShellScript" \
+            --comment "Deploy CloudNova website from GitHub" \
+            --parameters '{"commands":["sudo -u ubuntu git -C /var/www/company-website pull --ff-only origin main"]}' \
+            --query "Command.CommandId" \
+            --output text)
+
+          echo "SSM Command ID: $COMMAND_ID"
+
+          if aws ssm wait command-executed \
+            --region "${{ vars.AWS_REGION }}" \
+            --command-id "$COMMAND_ID" \
+            --instance-id "i-019a81ba014927f77"; then
+
+            echo "Deployment completed successfully."
+
+            aws ssm get-command-invocation \
+              --region "${{ vars.AWS_REGION }}" \
+              --command-id "$COMMAND_ID" \
+              --instance-id "i-019a81ba014927f77" \
+              --query "StandardOutputContent" \
+              --output text
+          else
+            echo "Deployment failed. SSM output:"
+            aws ssm get-command-invocation \
+              --region "${{ vars.AWS_REGION }}" \
+              --command-id "$COMMAND_ID" \
+              --instance-id "i-019a81ba014927f77" \
+              --query "{Status:Status,Error:StandardErrorContent,Output:StandardOutputContent}" \
+              --output json || true
+            exit 1
+          fi
